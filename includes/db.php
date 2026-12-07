@@ -492,16 +492,17 @@ function syncUsersJs(PDO $pdo) {
         $processedGals = [];
         foreach ($userGalleries as $g) {
             $folderPath = $baseAssetsDir . $g['folder'];
+            $dirExists = is_dir($folderPath);
             $diskCount = 0;
-            if (is_dir($folderPath)) {
+            if ($dirExists) {
                 foreach (scandir($folderPath) as $f) {
                     if ($f !== '.' && $f !== '..' && $f !== '_thumbs' && preg_match('/\.(jpg|jpeg|png|webp|gif)$/i', $f)) {
                         $diskCount++;
                     }
                 }
             }
-            $finalCount = ($diskCount > 0) ? $diskCount : (int)$g['image_count'];
-            if ($diskCount > 0 && $diskCount !== (int)$g['image_count'] && !empty($g['id'])) {
+            $finalCount = $dirExists ? $diskCount : (int)$g['image_count'];
+            if ($dirExists && $diskCount !== (int)$g['image_count'] && !empty($g['id'])) {
                 try { $updG->execute([$diskCount, $g['id']]); } catch(Exception $e){}
             }
 
@@ -515,7 +516,7 @@ function syncUsersJs(PDO $pdo) {
         }
 
         $totalUserCount = array_sum(array_column($processedGals, 'imageCount'));
-        if ($totalUserCount > 0 && $totalUserCount !== (int)$r['image_count']) {
+        if ($totalUserCount !== (int)$r['image_count']) {
             try { $updU->execute([$totalUserCount, $r['id']]); } catch(Exception $e){}
         }
 
@@ -525,7 +526,7 @@ function syncUsersJs(PDO $pdo) {
             'passwordHash' => $r['password_hash'],
             'name' => $r['name'],
             'folder' => $r['folder'],
-            'imageCount' => $totalUserCount ?: (int)$r['image_count'],
+            'imageCount' => $totalUserCount,
             'isProtected' => (bool)$r['is_protected'],
             'galleries' => $processedGals
         ];

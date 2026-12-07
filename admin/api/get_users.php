@@ -34,17 +34,18 @@ try {
 
         $processedGalleries = [];
         foreach ($userGalleries as $g) {
-            $diskCount = 0;
             $folderPath = $baseAssetsDir . $g['folder'];
-            if (is_dir($folderPath)) {
+            $dirExists = is_dir($folderPath);
+            $diskCount = 0;
+            if ($dirExists) {
                 foreach (scandir($folderPath) as $f) {
                     if ($f !== '.' && $f !== '..' && $f !== '_thumbs' && preg_match('/\.(jpg|jpeg|png|webp|gif)$/i', $f)) {
                         $diskCount++;
                     }
                 }
             }
-            $finalCount = ($diskCount > 0) ? $diskCount : (int)$g['image_count'];
-            if ($diskCount > 0 && $diskCount !== (int)$g['image_count'] && !empty($g['id'])) {
+            $finalCount = $dirExists ? $diskCount : (int)$g['image_count'];
+            if ($dirExists && $diskCount !== (int)$g['image_count'] && !empty($g['id'])) {
                 try { $updGal->execute([$diskCount, $g['id']]); } catch(Exception $e){}
             }
 
@@ -58,7 +59,7 @@ try {
         }
 
         $totalUserCount = array_sum(array_column($processedGalleries, 'imageCount'));
-        if ($totalUserCount > 0 && $totalUserCount !== (int)$r['image_count']) {
+        if ($totalUserCount !== (int)$r['image_count']) {
             try { $updUsr->execute([$totalUserCount, $r['id']]); } catch(Exception $e){}
         }
 
@@ -71,7 +72,7 @@ try {
             'passwordHash' => $r['password_hash'],
             'name' => $r['name'],
             'folder' => $r['folder'],
-            'imageCount' => $totalUserCount ?: (int)$r['image_count'],
+            'imageCount' => $totalUserCount,
             'isProtected' => (bool)$r['is_protected'],
             'unreadChatCount' => $unreadChat,
             'galleries' => $processedGalleries

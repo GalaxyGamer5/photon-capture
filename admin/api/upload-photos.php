@@ -64,7 +64,6 @@ function extract_exif_meta($filePath, $mimeType) {
     require_once __DIR__ . '/../../includes/exif_reader.php';
     return pure_php_read_exif($filePath);
 }
-}
 
 // Move image and fix EXIF orientation for JPEGs
 function moveImage($sourcePath, $destinationPath, $mimeType) {
@@ -128,84 +127,80 @@ if (!isset($_POST['galleryId']) || !isset($_FILES['photos'])) {
 
 require_once __DIR__ . '/../../includes/db.php';
 
-$galleryId = $_POST['galleryId'] ?? '';
-$folderParam = trim($_POST['folder'] ?? '');
+$galleryIdParam = trim((string)($_POST['galleryId'] ?? ''));
+$folderParam = trim((string)($_POST['folder'] ?? ''));
 
 $db = null;
 $gallery = null;
 try {
     $db = getDB();
 
+    $gRow = null;
+
     // 1. Match by explicit folder if passed
     if ($folderParam !== '') {
         $stmt = $db->prepare("SELECT id, user_id, title, folder, image_count FROM galleries WHERE folder = ? LIMIT 1");
         $stmt->execute([$folderParam]);
-        $gRow = $stmt->fetch();
-        if ($gRow) {
-            $uStmt = $db->prepare("SELECT username FROM users WHERE id = ? LIMIT 1");
-            $uStmt->execute([$gRow['user_id']]);
-            $uName = $uStmt->fetchColumn();
-            $gallery = [
-                'id' => (string)$gRow['user_id'],
-                'username' => $uName ?: '',
-                'folder' => $gRow['folder'],
-                'imageCount' => (int)$gRow['image_count']
-            ];
-        }
+        $gRow = $stmt->fetch() ?: null;
     }
 
-    // 2. Match by galleries table
-    if (!$gallery && $galleryId !== '') {
+    // 2. Match by galleries table (id or folder)
+    if (!$gRow && $galleryIdParam !== '') {
         $stmt = $db->prepare("SELECT id, user_id, title, folder, image_count FROM galleries WHERE id = ? OR folder = ? LIMIT 1");
-        $stmt->execute([$galleryId, $galleryId]);
-        $gRow = $stmt->fetch();
-        if ($gRow) {
-            $uStmt = $db->prepare("SELECT username FROM users WHERE id = ? LIMIT 1");
-            $uStmt->execute([$gRow['user_id']]);
-            $uName = $uStmt->fetchColumn();
-            $gallery = [
-                'id' => (string)$gRow['user_id'],
-                'username' => $uName ?: '',
-                'folder' => $gRow['folder'],
-                'imageCount' => (int)$gRow['image_count']
-            ];
-        }
+        $stmt->execute([$galleryIdParam, $galleryIdParam]);
+        $gRow = $stmt->fetch() ?: null;
     }
 
-    // 3. Match by users table
-    if (!$gallery && $galleryId !== '') {
-        $stmt = $db->prepare("SELECT id, username, folder, image_count FROM users WHERE id = ? OR username = ? LIMIT 1");
-        $stmt->execute([$galleryId, $galleryId]);
+    // 3. Match by users table (id or username) and resolve/create their primary gallery
+    if (!$gRow && $galleryIdParam !== '') {
+        $stmt = $db->prepare("SELECT id, username, folder, image_count, is_protected FROM users WHERE id = ? OR username = ? LIMIT 1");
+        $stmt->execute([$galleryIdParam, $galleryIdParam]);
         $uRow = $stmt->fetch();
         if ($uRow) {
-            $gallery = [
-                'id' => (string)$uRow['id'],
-                'username' => $uRow['username'],
-                'folder' => $uRow['folder'],
-                'imageCount' => (int)$uRow['image_count']
-            ];
-        }
-    }
-} catch (Exception $e) {}
+            $targetFolder = $folderParam !== '' ? $folderParam : $uRow['folder'];
+            $gCheck = $db->prepare("SELECT id, user_id, title, folder, image_count FROM galleries WHERE user_id = ? AND folder = ? LIMIT 1");
+            $gCheck->execute([$uRow['id'], $targetFolder]);
+            $gRow = $gCheck->fetch() ?: null;
 
-// Fallback to users.js if not found in SQL
-$usersFile = __DIR__ . '/../../gallery/data/users.js';
-$usersData = ['users' => []];
-if (!$gallery && file_exists($usersFile)) {
-    $usersContent = file_get_contents($usersFile);
-    if ($usersContent && preg_match('/window\.usersDatabase\s*=\s*({[\s\S]*?});/', $usersContent, $matches)) {
-        $usersData = json_decode($matches[1], true) ?: ['users' => []];
-        foreach ($usersData['users'] as &$user) {
-            if ($user['id'] === $galleryId || ($user['username'] ?? '') === $galleryId || ($folderParam !== '' && ($user['folder'] ?? '') === $folderParam)) {
-                $gallery = &$user;
-                break;
+            if (!$gRow && $targetFolder !== '') {
+                $gIns = $db->prepare("INSERT INTO galleries (user_id, title, folder, image_count, is_protected) VALUES (?, ?, ?, ?, ?)");
+                $gIns->execute([
+                    (int)$uRow['id'],
+                    'Hauptgalerie',
+                    $targetFolder,
+                    (int)$uRow['image_count'],
+                    (int)$uRow['is_protected']
+                ]);
+                $gRow = [
+                    'id' => (int)$db->lastInsertId(),
+                    'user_id' => (int)$uRow['id'],
+                    'title' => 'Hauptgalerie',
+                    'folder' => $targetFolder,
+                    'image_count' => (int)$uRow['image_count']
+                ];
             }
         }
     }
+
+    if ($gRow) {
+        $uStmt = $db->prepare("SELECT username FROM users WHERE id = ? LIMIT 1");
+        $uStmt->execute([$gRow['user_id']]);
+        $uName = $uStmt->fetchColumn();
+        $gallery = [
+            'gallery_id' => (int)$gRow['id'],
+            'user_id' => (int)$gRow['user_id'],
+            'username' => $uName ?: '',
+            'folder' => $gRow['folder'],
+            'imageCount' => (int)$gRow['image_count']
+        ];
+    }
+} catch (Exception $e) {
+    echo json_encode(['success' => false, 'error' => 'Database error: ' . $e->getMessage()]);
+    exit;
 }
 
 if (!$gallery) {
-    echo json_encode(['success' => false, 'error' => 'Gallery/User not found']);
+    echo json_encode(['success' => false, 'error' => 'Gallery/User not found in database']);
     exit;
 }
 
@@ -218,20 +213,40 @@ if (!file_exists($targetDir)) {
     }
 }
 
-// Get current image count from actual files on disk
+// Determine next sequential image number from disk files & DB
 $existingFiles = 0;
+$maxDiskNum = 0;
 if (is_dir($targetDir)) {
     foreach (scandir($targetDir) as $f) {
-        if (preg_match('/\.(jpg|jpeg|png|webp|gif)$/i', $f)) $existingFiles++;
+        if ($f === '.' || $f === '..' || $f === '_thumbs') continue;
+        if (preg_match('/\.(jpg|jpeg|png|webp|gif)$/i', $f)) {
+            $existingFiles++;
+            if (preg_match('/^(\d+)\./', $f, $m)) {
+                $maxDiskNum = max($maxDiskNum, (int)$m[1]);
+            }
+        }
     }
 }
-$currentCount = max($existingFiles, (int)($gallery['imageCount'] ?? 0));
+
+$maxDbNum = 0;
+try {
+    $mStmt = $db->prepare("SELECT COALESCE(MAX(image_number), 0) FROM gallery_photos WHERE gallery_id = ?");
+    $mStmt->execute([$gallery['gallery_id']]);
+    $maxDbNum = (int)$mStmt->fetchColumn();
+} catch (Exception $e) {}
+
+$nextNumber = max($existingFiles, $maxDiskNum, $maxDbNum, (int)$gallery['imageCount']);
 $uploadedCount = 0;
 $errors = [];
 
 // Handle multiple file uploads
 $files = $_FILES['photos'];
 $fileCount = is_array($files['name']) ? count($files['name']) : 1;
+
+$delPhotoStmt = $db->prepare("DELETE FROM gallery_photos WHERE gallery_id = ? AND image_number = ?");
+$insPhotoStmt = $db->prepare("INSERT INTO gallery_photos
+    (gallery_id, user_id, filename, image_number, focal_length, aperture, iso, shutter_speed, camera_model, taken_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
 
 for ($i = 0; $i < $fileCount; $i++) {
     $err = is_array($files['error']) ? $files['error'][$i] : $files['error'];
@@ -257,68 +272,72 @@ for ($i = 0; $i < $fileCount; $i++) {
     // Determine file extension
     $ext = ($mimeType === 'image/png') ? 'png' : (($mimeType === 'image/webp') ? 'webp' : 'jpg');
     
-    // New filename (auto-increment)
-    $currentCount++;
-    $newFilename = $currentCount . '.' . $ext;
-    $targetPath = $targetDir . $newFilename;
+    // Next unique filename
+    do {
+        $nextNumber++;
+        $newFilename = $nextNumber . '.' . $ext;
+        $targetPath = $targetDir . $newFilename;
+    } while (file_exists($targetPath));
 
     // Extract EXIF from temp file before moving
     $exifMeta = extract_exif_meta($tmpName, $mimeType);
 
     // Move uploaded file
     if (moveImage($tmpName, $targetPath, $mimeType)) {
+        @chmod($targetPath, 0666);
         $uploadedCount++;
 
-        // Store per-photo metadata in gallery_photos table
-        if ($db && !empty($gallery['id'])) {
-            try {
-                $ins = $db->prepare("INSERT OR IGNORE INTO gallery_photos
-                    (gallery_id, user_id, filename, image_number, focal_length, aperture, iso, shutter_speed, camera_model, taken_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
-                $ins->execute([
-                    $gallery['id'], $gallery['user_id'] ?? $gallery['id'],
-                    $newFilename, $currentCount,
-                    $exifMeta['focal_length'], $exifMeta['aperture'],
-                    $exifMeta['iso'], $exifMeta['shutter_speed'],
-                    $exifMeta['camera_model'], $exifMeta['taken_at']
-                ]);
-            } catch (Exception $e) {
-                // Non-fatal — image was saved, just log the metadata error
-                $errors[] = "EXIF DB error for {$origName}: " . $e->getMessage();
-            }
+        // Store per-photo metadata in gallery_photos table with true gallery_id & user_id
+        try {
+            $delPhotoStmt->execute([$gallery['gallery_id'], $nextNumber]);
+            $insPhotoStmt->execute([
+                $gallery['gallery_id'],
+                $gallery['user_id'],
+                $newFilename,
+                $nextNumber,
+                $exifMeta['focal_length'],
+                $exifMeta['aperture'],
+                $exifMeta['iso'],
+                $exifMeta['shutter_speed'],
+                $exifMeta['camera_model'],
+                $exifMeta['taken_at']
+            ]);
+        } catch (Exception $e) {
+            $errors[] = "EXIF DB error for {$origName}: " . $e->getMessage();
         }
     } else {
         $errors[] = "File {$origName}: Failed to compress or save";
-        $currentCount--; // Rollback counter
+        $nextNumber--; // Rollback counter
     }
 }
 
-// Update image counts in SQL database
-if ($db) {
-    try {
-        $updGal = $db->prepare("UPDATE galleries SET image_count = ? WHERE folder = ?");
-        $updGal->execute([$currentCount, $gallery['folder']]);
-
-        // Also update primary user record if matching
-        if (!empty($gallery['id'])) {
-            $updUsr = $db->prepare("UPDATE users SET image_count = (SELECT COALESCE(SUM(image_count), 0) FROM galleries WHERE user_id = ?) WHERE id = ?");
-            $updUsr->execute([$gallery['id'], $gallery['id']]);
+// Re-count actual images on disk and update SQL database
+$finalDiskCount = 0;
+if (is_dir($targetDir)) {
+    foreach (scandir($targetDir) as $f) {
+        if ($f === '.' || $f === '..' || $f === '_thumbs') continue;
+        if (preg_match('/\.(jpg|jpeg|png|webp|gif)$/i', $f)) {
+            $finalDiskCount++;
         }
-        syncUsersJs($db);
-    } catch (Exception $e) {}
+    }
 }
 
-$gallery['imageCount'] = $currentCount;
-if (!empty($usersData['users'])) {
-    $jsContent = "// Client-side user database\n";
-    $jsContent .= "// In a real application, this would be a server-side database\n";
-    $jsContent .= "window.usersDatabase = " . json_encode($usersData, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE) . ";\n";
-    @file_put_contents($usersFile, $jsContent);
+try {
+    $updGal = $db->prepare("UPDATE galleries SET image_count = ? WHERE id = ?");
+    $updGal->execute([$finalDiskCount, $gallery['gallery_id']]);
+
+    $updUsr = $db->prepare("UPDATE users SET image_count = (SELECT COALESCE(SUM(image_count), 0) FROM galleries WHERE user_id = ?) WHERE id = ?");
+    $updUsr->execute([$gallery['user_id'], $gallery['user_id']]);
+
+    syncUsersJs($db);
+} catch (Exception $e) {
+    $errors[] = "Count sync error: " . $e->getMessage();
 }
 
 echo json_encode([
-    'success' => true,
+    'success' => $uploadedCount > 0,
     'uploaded' => $uploadedCount,
-    'newTotal' => $currentCount,
+    'newTotal' => $finalDiskCount,
+    'error' => ($uploadedCount === 0 && !empty($errors)) ? implode('; ', $errors) : null,
     'errors' => $errors
 ]);

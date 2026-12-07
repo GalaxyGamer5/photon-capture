@@ -158,12 +158,21 @@ try {
                 exit;
             }
 
-            $stmt = $db->prepare("SELECT folder FROM galleries WHERE id = ? LIMIT 1");
+            $stmt = $db->prepare("SELECT user_id, folder FROM galleries WHERE id = ? LIMIT 1");
             $stmt->execute([$galleryId]);
-            $folder = $stmt->fetchColumn();
+            $galRow = $stmt->fetch();
+            $folder = $galRow ? $galRow['folder'] : null;
+
+            $delPhotos = $db->prepare("DELETE FROM gallery_photos WHERE gallery_id = ?");
+            $delPhotos->execute([$galleryId]);
 
             $del = $db->prepare("DELETE FROM galleries WHERE id = ?");
             $del->execute([$galleryId]);
+
+            if ($galRow) {
+                $updUsr = $db->prepare("UPDATE users SET image_count = (SELECT COALESCE(SUM(image_count), 0) FROM galleries WHERE user_id = ?) WHERE id = ?");
+                $updUsr->execute([(int)$galRow['user_id'], (int)$galRow['user_id']]);
+            }
 
             if ($deleteFiles && $folder && is_dir($baseAssetsDir . $folder)) {
                 $dir = $baseAssetsDir . $folder;

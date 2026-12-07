@@ -108,16 +108,6 @@ foreach ($input['photos'] as $item) {
     }
 }
 
-// Keep data/portfolio.json in sync
-if ($added > 0 && $db) {
-    try {
-        $stmt = $db->query("SELECT id, filename, category, created_at AS date, focal_length, aperture, iso, shutter_speed, camera_model FROM portfolio ORDER BY created_at DESC");
-        $all = $stmt->fetchAll();
-        $jsonFile = $baseDir . 'data' . DIRECTORY_SEPARATOR . 'portfolio.json';
-        @file_put_contents($jsonFile, json_encode(['images' => $all ?: []], JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE));
-    } catch (Exception $e) {}
-}
-
 echo json_encode([
     'success' => $added > 0,
     'added' => $added,

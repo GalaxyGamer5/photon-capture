@@ -140,16 +140,11 @@ if (!file_exists($targetDir)) {
 
 require_once __DIR__ . '/../../includes/db.php';
 
-$portfolioFile = __DIR__ . '/../../data/portfolio.json';
-$portfolioData = ['images' => []];
-if (file_exists($portfolioFile)) {
-    $portfolioData = json_decode(file_get_contents($portfolioFile), true) ?: ['images' => []];
-}
-
-$db = null;
 try {
     $db = getDB();
 } catch (Exception $e) {
+    echo json_encode(['success' => false, 'error' => 'Database connection error: ' . $e->getMessage()]);
+    exit;
 }
 
 $uploadedCount = 0;
@@ -196,32 +191,21 @@ for ($i = 0; $i < $fileCount; $i++) {
         $uploadedCount++;
 
         // Save to SQL database
-        if ($db) {
-            try {
-                $ins = $db->prepare("INSERT INTO portfolio (id, filename, category, created_at, focal_length, aperture, iso, shutter_speed, camera_model) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)");
-                $ins->execute([$id, $filename, $category, $now,
-                    $exifMeta['focal_length'], $exifMeta['aperture'],
-                    $exifMeta['iso'], $exifMeta['shutter_speed'], $exifMeta['camera_model']
-                ]);
-            } catch (Exception $e) {
-                $errors[] = "DB error for {$name}: " . $e->getMessage();
-            }
+        try {
+            $ins = $db->prepare("INSERT INTO portfolio (id, filename, category, created_at, focal_length, aperture, iso, shutter_speed, camera_model) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)");
+            $ins->execute([$id, $filename, $category, $now,
+                $exifMeta['focal_length'], $exifMeta['aperture'],
+                $exifMeta['iso'], $exifMeta['shutter_speed'], $exifMeta['camera_model']
+            ]);
+        } catch (Exception $e) {
+            $errors[] = "DB error for {$name}: " . $e->getMessage();
         }
-
-        $portfolioData['images'][] = [
-            'id' => $id,
-            'filename' => $filename,
-            'category' => $category,
-            'date' => $now
-        ];
     } else {
         $errors[] = "File {$name}: Failed to compress or save";
     }
 }
 
 if ($uploadedCount > 0) {
-    file_put_contents($portfolioFile, json_encode($portfolioData, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE));
-    @chmod($portfolioFile, 0777);
     echo json_encode([
         'success' => true,
         'uploaded' => $uploadedCount,

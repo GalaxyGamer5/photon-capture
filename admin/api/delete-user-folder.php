@@ -55,11 +55,28 @@ if (file_exists($targetDir) && is_dir($targetDir)) {
     deleteDirectory($targetDir);
 }
 
-// Delete user from SQL database if matching folder
+// Delete user, galleries, and photo metadata from SQL database if matching folder
 try {
     $db = getDB();
-    $stmt = $db->prepare("DELETE FROM users WHERE folder = ?");
-    $stmt->execute([$folder]);
+    $uStmt = $db->prepare("SELECT id FROM users WHERE folder = ? LIMIT 1");
+    $uStmt->execute([$folder]);
+    $userId = $uStmt->fetchColumn();
+
+    if ($userId) {
+        $db->prepare("DELETE FROM gallery_photos WHERE user_id = ?")->execute([$userId]);
+        $db->prepare("DELETE FROM galleries WHERE user_id = ?")->execute([$userId]);
+        $db->prepare("DELETE FROM users WHERE id = ?")->execute([$userId]);
+    } else {
+        $gStmt = $db->prepare("SELECT id, user_id FROM galleries WHERE folder = ? LIMIT 1");
+        $gStmt->execute([$folder]);
+        $gRow = $gStmt->fetch();
+        if ($gRow) {
+            $db->prepare("DELETE FROM gallery_photos WHERE gallery_id = ?")->execute([(int)$gRow['id']]);
+            $db->prepare("DELETE FROM galleries WHERE id = ?")->execute([(int)$gRow['id']]);
+            $db->prepare("UPDATE users SET image_count = (SELECT COALESCE(SUM(image_count), 0) FROM galleries WHERE user_id = ?) WHERE id = ?")
+               ->execute([(int)$gRow['user_id'], (int)$gRow['user_id']]);
+        }
+    }
     syncUsersJs($db);
 } catch (Exception $e) {}
 

@@ -13,6 +13,7 @@ $deleted = 0;
 $errors = [];
 
 $affectedGalleryFolders = [];
+$deletedGalleryFiles = [];
 $affectedPortfolioFiles = [];
 
 foreach ($input['paths'] as $relPath) {
@@ -48,15 +49,20 @@ foreach ($input['paths'] as $relPath) {
         if (unlink($fullPath)) {
             $deleted++;
 
-            // Also remove the cached thumbnail for this file (if it exists)
-            $thumbPath = dirname($fullPath) . DIRECTORY_SEPARATOR . '_thumbs' . DIRECTORY_SEPARATOR . basename($fullPath);
-            if (is_file($thumbPath)) {
-                @unlink($thumbPath);
+            // Also remove cached thumbnails for this file (admin + client proof/clean caches)
+            $baseName = basename($fullPath);
+            $thumbsDir = dirname($fullPath) . DIRECTORY_SEPARATOR . '_thumbs' . DIRECTORY_SEPARATOR;
+            foreach ([$baseName, 'prot_v4_' . $baseName, 'clean_' . $baseName] as $tName) {
+                if (is_file($thumbsDir . $tName)) {
+                    @unlink($thumbsDir . $tName);
+                }
             }
 
             // Track for bulk update
             if (strpos($fullPath, 'gallery' . DIRECTORY_SEPARATOR . 'assets') !== false) {
-                $affectedGalleryFolders[dirname($fullPath)] = true;
+                $dirPath = dirname($fullPath);
+                $affectedGalleryFolders[$dirPath] = true;
+                $deletedGalleryFiles[$dirPath][] = $baseName;
             }
             if (strpos($fullPath, 'assets' . DIRECTORY_SEPARATOR . 'portfolio') !== false) {
                 $affectedPortfolioFiles[] = basename($fullPath);
@@ -77,22 +83,44 @@ try {
     $db = getDB();
 } catch (Exception $e) {}
 
-// Bulk update gallery users
+// Bulk update gallery users, galleries, and gallery_photos
 if (!empty($affectedGalleryFolders)) {
     try {
-        $folderCounts = [];
         foreach (array_keys($affectedGalleryFolders) as $folder) {
             $folderName = basename($folder);
+            $galleryRow = null;
+            if ($db) {
+                $gStmt = $db->prepare("SELECT id, user_id FROM galleries WHERE folder = ? LIMIT 1");
+                $gStmt->execute([$folderName]);
+                $galleryRow = $gStmt->fetch() ?: null;
+
+                if ($galleryRow && !empty($deletedGalleryFiles[$folder])) {
+                    $delPhotoStmt = $db->prepare("DELETE FROM gallery_photos WHERE gallery_id = ? AND filename = ?");
+                    foreach ($deletedGalleryFiles[$folder] as $delName) {
+                        $delPhotoStmt->execute([(int)$galleryRow['id'], $delName]);
+                    }
+                }
+            }
+
             $imagesCount = 0;
             if (is_dir($folder)) {
                 $filesList = [];
                 foreach (scandir($folder) as $file) {
+                    if ($file === '.' || $file === '..' || $file === '_thumbs') continue;
                     if (preg_match('/\.(jpg|jpeg|png|webp|gif)$/i', $file)) {
                         $filesList[] = $file;
                     }
                 }
                 natsort($filesList);
                 $filesList = array_values($filesList);
+
+                if ($db && $galleryRow) {
+                    $db->beginTransaction();
+                }
+
+                $updPhotoStmt = ($db && $galleryRow)
+                    ? $db->prepare("UPDATE gallery_photos SET filename = ?, image_number = ? WHERE gallery_id = ? AND filename = ?")
+                    : null;
 
                 $counter = 1;
                 foreach ($filesList as $file) {
@@ -104,47 +132,49 @@ if (!empty($affectedGalleryFolders)) {
                     if ($oldPath !== $newPath && strtolower($file) !== $expectedName) {
                         rename($oldPath, $newPath);
                         $thumbsDir = $folder . DIRECTORY_SEPARATOR . '_thumbs';
-                        $oldThumb  = $thumbsDir . DIRECTORY_SEPARATOR . $file;
-                        $newThumb  = $thumbsDir . DIRECTORY_SEPARATOR . $expectedName;
-                        if (is_file($oldThumb)) {
-                            rename($oldThumb, $newThumb);
+                        foreach (['', 'prot_v4_', 'clean_'] as $prefix) {
+                            $oldThumb = $thumbsDir . DIRECTORY_SEPARATOR . $prefix . $file;
+                            $newThumb = $thumbsDir . DIRECTORY_SEPARATOR . $prefix . $expectedName;
+                            if (is_file($oldThumb)) {
+                                rename($oldThumb, $newThumb);
+                            }
                         }
                     }
+
+                    if ($updPhotoStmt) {
+                        $updPhotoStmt->execute([$expectedName, $counter, (int)$galleryRow['id'], $file]);
+                    }
+
                     $imagesCount++;
                     $counter++;
                 }
+
+                if ($db && $galleryRow && $db->inTransaction()) {
+                    $db->commit();
+                }
             }
-            $folderCounts[$folderName] = $imagesCount;
 
             if ($db) {
-                $stmt = $db->prepare("UPDATE users SET image_count = ? WHERE folder = ?");
-                $stmt->execute([$imagesCount, $folderName]);
+                if ($galleryRow) {
+                    $updGal = $db->prepare("UPDATE galleries SET image_count = ? WHERE id = ?");
+                    $updGal->execute([$imagesCount, (int)$galleryRow['id']]);
+
+                    $updUsr = $db->prepare("UPDATE users SET image_count = (SELECT COALESCE(SUM(image_count), 0) FROM galleries WHERE user_id = ?) WHERE id = ?");
+                    $updUsr->execute([(int)$galleryRow['user_id'], (int)$galleryRow['user_id']]);
+                } else {
+                    $stmt = $db->prepare("UPDATE users SET image_count = ? WHERE folder = ?");
+                    $stmt->execute([$imagesCount, $folderName]);
+                }
             }
         }
 
         if ($db) {
             syncUsersJs($db);
-        } else {
-            $usersFile = $baseDir . 'gallery' . DIRECTORY_SEPARATOR . 'data' . DIRECTORY_SEPARATOR . 'users.js';
-            if (file_exists($usersFile)) {
-                $content = file_get_contents($usersFile);
-                if (preg_match('/window\.usersDatabase\s*=\s*({[\s\S]*?});/', $content, $matches)) {
-                    $data = json_decode($matches[1], true);
-                    if ($data !== null && isset($data['users']) && is_array($data['users'])) {
-                        foreach ($data['users'] as &$user) {
-                            if (isset($user['folder'], $folderCounts[$user['folder']])) {
-                                $user['imageCount'] = $folderCounts[$user['folder']];
-                            }
-                        }
-                        $jsContent = "// Client-side user database\n";
-                        $jsContent .= "// In a real application, this would be a server-side database\n";
-                        $jsContent .= "window.usersDatabase = " . json_encode($data, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE) . ";\n";
-                        file_put_contents($usersFile, $jsContent);
-                    }
-                }
-            }
         }
     } catch (\Throwable $e) {
+        if ($db && $db->inTransaction()) {
+            $db->rollBack();
+        }
         $errors[] = "User/gallery update error: " . $e->getMessage();
     }
 }
@@ -156,17 +186,6 @@ if (!empty($affectedPortfolioFiles)) {
             $placeholders = implode(',', array_fill(0, count($affectedPortfolioFiles), '?'));
             $stmt = $db->prepare("DELETE FROM portfolio WHERE filename IN ($placeholders)");
             $stmt->execute($affectedPortfolioFiles);
-        }
-
-        $portfolioFile = $baseDir . 'data' . DIRECTORY_SEPARATOR . 'portfolio.json';
-        if (file_exists($portfolioFile)) {
-            $data = json_decode(file_get_contents($portfolioFile), true);
-            if ($data !== null && isset($data['images']) && is_array($data['images'])) {
-                $data['images'] = array_values(array_filter($data['images'], function($img) use ($affectedPortfolioFiles) {
-                    return isset($img['filename']) && !in_array($img['filename'], $affectedPortfolioFiles);
-                }));
-                file_put_contents($portfolioFile, json_encode($data, JSON_PRETTY_PRINT));
-            }
         }
     } catch (\Throwable $e) {
         $errors[] = "Portfolio update error: " . $e->getMessage();
