@@ -551,6 +551,54 @@ header .container {
     border-radius: 6px;
     box-shadow: 0 10px 50px rgba(0, 0, 0, 0.8);
     touch-action: none;
+    transition: opacity 0.14s ease;
+}
+
+.lightbox img.is-loading {
+    opacity: 0.3;
+}
+
+.lightbox-counter {
+    position: absolute;
+    top: 1.5rem;
+    left: 1.5rem;
+    background: rgba(255, 255, 255, 0.08);
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
+    border: 1px solid var(--border-light);
+    border-radius: var(--radius-pill);
+    padding: 0.45rem 0.9rem;
+    color: rgba(255, 255, 255, 0.85);
+    font-size: 12px;
+    font-weight: 600;
+    letter-spacing: 0.06em;
+    z-index: 2001;
+    pointer-events: none;
+}
+
+.lightbox-loader {
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    width: 34px;
+    height: 34px;
+    margin: -17px 0 0 -17px;
+    border: 2.5px solid rgba(255, 255, 255, 0.18);
+    border-top-color: var(--accent-color);
+    border-radius: 50%;
+    pointer-events: none;
+    z-index: 2002;
+    opacity: 0;
+    transition: opacity 0.15s ease;
+    animation: lightboxSpin 0.7s linear infinite;
+}
+
+.lightbox-loader.visible {
+    opacity: 1;
+}
+
+@keyframes lightboxSpin {
+    to { transform: rotate(360deg); }
 }
 
 .lightbox-close {
@@ -828,6 +876,13 @@ header .container {
     .btn-icon {
         width: 36px;
         height: 36px;
+    }
+
+    .lightbox-counter {
+        top: max(14px, env(safe-area-inset-top));
+        left: 14px;
+        padding: 0.4rem 0.75rem;
+        font-size: 11px;
     }
 
     .lightbox-close {

@@ -236,8 +236,10 @@
 
     <!-- Lightbox -->
     <div class="lightbox" id="lightbox">
+        <div class="lightbox-counter" id="lightbox-counter"></div>
         <button class="lightbox-close">&times;</button>
         <div class="lightbox-exif" id="lightbox-exif"></div>
+        <div class="lightbox-loader" id="lightbox-loader" aria-hidden="true"></div>
         <button class="lightbox-nav lightbox-prev">
             <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none"
                 stroke="currentColor" stroke-width="2">
@@ -689,10 +691,43 @@
         // LIGHTBOX
         // =====================================================================
         let currentLightboxIndex = 0;
+        let lightboxLoadSeq = 0;
+        let hiResTimer = null;
+        const preloadedFullUrls = new Set();
+        const preloadedThumbUrls = new Set();
+
         const lightbox = document.getElementById('lightbox');
         const lightboxImg = document.getElementById('lightbox-img');
+        const lightboxLoader = document.getElementById('lightbox-loader');
+        const lightboxCounter = document.getElementById('lightbox-counter');
         const lightboxDownload = document.getElementById('lightbox-download');
         const lightboxFavBtn = document.getElementById('lightbox-favorite-btn');
+
+        function getThumbUrl(filename) {
+            return `api/get-image.php?f=${encodeURIComponent(activeGallery.folder)}&i=${encodeURIComponent(filename)}&thumb=1&v=${sessionCacheBuster}`;
+        }
+
+        function getFullUrl(filename) {
+            return `api/get-image.php?f=${encodeURIComponent(activeGallery.folder)}&i=${encodeURIComponent(filename)}&v=${sessionCacheBuster}`;
+        }
+
+        function preloadThumb(idx) {
+            if (!activeGallery || idx < 0 || idx >= currentGalleryFiles.length) return;
+            const url = getThumbUrl(currentGalleryFiles[idx]);
+            if (preloadedThumbUrls.has(url)) return;
+            const img = new Image();
+            img.onload = () => preloadedThumbUrls.add(url);
+            img.src = url;
+        }
+
+        function preloadFull(idx) {
+            if (!activeGallery || idx < 0 || idx >= currentGalleryFiles.length) return;
+            const url = getFullUrl(currentGalleryFiles[idx]);
+            if (preloadedFullUrls.has(url)) return;
+            const img = new Image();
+            img.onload = () => preloadedFullUrls.add(url);
+            img.src = url;
+        }
 
         function openLightbox(fileIndex) {
             if (!activeGallery || !currentGalleryFiles[fileIndex]) return;
@@ -703,19 +738,92 @@
         }
 
         function closeLightbox() {
+            lightboxLoadSeq++;
+            if (hiResTimer) {
+                clearTimeout(hiResTimer);
+                hiResTimer = null;
+            }
+            if (lightboxLoader) lightboxLoader.classList.remove('visible');
+            lightboxImg.classList.remove('is-loading');
             lightbox.classList.remove('active');
             document.body.style.overflow = '';
         }
 
         function updateLightboxContent() {
             if (!activeGallery || !currentGalleryFiles[currentLightboxIndex]) return;
+            const seq = ++lightboxLoadSeq;
+            if (hiResTimer) {
+                clearTimeout(hiResTimer);
+                hiResTimer = null;
+            }
+
             const filename = currentGalleryFiles[currentLightboxIndex];
             const num = parseInt(filename.replace(/\D/g, '')) || (currentLightboxIndex + 1);
+            const thumbUrl = getThumbUrl(filename);
+            const fullUrl  = getFullUrl(filename);
 
-            const url = `api/get-image.php?f=${encodeURIComponent(activeGallery.folder)}&i=${encodeURIComponent(filename)}&v=${sessionCacheBuster}`;
-            lightboxImg.src = url;
-            lightboxDownload.href = url;
+            if (lightboxCounter) {
+                lightboxCounter.textContent = `${currentLightboxIndex + 1} / ${currentGalleryFiles.length}`;
+            }
+
+            lightboxDownload.href = fullUrl;
             lightboxDownload.setAttribute('download', filename);
+
+            // Instant switch: if hi-res is already cached, show it immediately;
+            // otherwise show cached thumbnail instantly and upgrade to hi-res after a short debounce.
+            if (preloadedFullUrls.has(fullUrl)) {
+                lightboxImg.classList.remove('is-loading');
+                if (lightboxLoader) lightboxLoader.classList.remove('visible');
+                lightboxImg.onload = null;
+                lightboxImg.src = fullUrl;
+                preloadThumb(currentLightboxIndex + 1);
+                preloadThumb(currentLightboxIndex - 1);
+                preloadFull(currentLightboxIndex + 1);
+                preloadFull(currentLightboxIndex - 1);
+            } else {
+                lightboxImg.onload = () => {
+                    preloadedThumbUrls.add(thumbUrl);
+                    if (seq !== lightboxLoadSeq) return;
+                    lightboxImg.classList.remove('is-loading');
+                };
+                lightboxImg.src = thumbUrl;
+
+                // If even the thumbnail isn't cached yet, dim slightly until it paints
+                if (!lightboxImg.complete || lightboxImg.naturalWidth === 0) {
+                    lightboxImg.classList.add('is-loading');
+                } else {
+                    lightboxImg.classList.remove('is-loading');
+                }
+
+                if (lightboxLoader) lightboxLoader.classList.add('visible');
+
+                // Preload nearby thumbnails immediately for instant rapid-skipping
+                preloadThumb(currentLightboxIndex + 1);
+                preloadThumb(currentLightboxIndex + 2);
+                preloadThumb(currentLightboxIndex - 1);
+
+                // Debounce full-res request so fast arrow-key skipping doesn't flood PHP/GD
+                hiResTimer = setTimeout(() => {
+                    if (seq !== lightboxLoadSeq) return;
+                    const hiRes = new Image();
+                    hiRes.onload = () => {
+                        preloadedFullUrls.add(fullUrl);
+                        if (seq !== lightboxLoadSeq) return;
+                        lightboxImg.onload = null;
+                        lightboxImg.src = fullUrl;
+                        lightboxImg.classList.remove('is-loading');
+                        if (lightboxLoader) lightboxLoader.classList.remove('visible');
+                        preloadFull(currentLightboxIndex + 1);
+                        preloadFull(currentLightboxIndex - 1);
+                    };
+                    hiRes.onerror = () => {
+                        if (seq !== lightboxLoadSeq) return;
+                        lightboxImg.classList.remove('is-loading');
+                        if (lightboxLoader) lightboxLoader.classList.remove('visible');
+                    };
+                    hiRes.src = fullUrl;
+                }, 120);
+            }
 
             const isFav = favorites.has(num);
             lightboxFavBtn.querySelector('svg').style.color = isFav ? 'var(--accent-color)' : '#fff';
