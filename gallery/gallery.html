@@ -745,6 +745,8 @@
             }
             if (lightboxLoader) lightboxLoader.classList.remove('visible');
             lightboxImg.classList.remove('is-loading');
+            lightboxImg.style.transition = '';
+            lightboxImg.style.transform = '';
             lightbox.classList.remove('active');
             document.body.style.overflow = '';
         }
@@ -870,9 +872,99 @@
             }
         });
 
+        let justSwiped = false;
         lightbox.addEventListener('click', (e) => {
+            if (justSwiped) { justSwiped = false; return; }
             if (e.target === lightbox) closeLightbox();
         });
+
+        // Mobile Touch Swipe Support (left/right to navigate, down to close)
+        let swipeStartX = 0;
+        let swipeStartY = 0;
+        let swipeLastX = 0;
+        let swipeLastY = 0;
+        let swipeLocked = null; // 'h' | 'v' | null
+        let swipeIgnored = false;
+
+        lightbox.addEventListener('touchstart', (e) => {
+            if (!lightbox.classList.contains('active')) return;
+            if (e.touches.length !== 1 || e.target.closest('.lightbox-actions, .lightbox-close, .lightbox-nav, button, a')) {
+                swipeIgnored = true;
+                return;
+            }
+            swipeIgnored = false;
+            swipeLocked = null;
+            swipeStartX = e.touches[0].clientX;
+            swipeStartY = e.touches[0].clientY;
+            swipeLastX = swipeStartX;
+            swipeLastY = swipeStartY;
+            lightboxImg.style.transition = 'none';
+        }, { passive: true });
+
+        lightbox.addEventListener('touchmove', (e) => {
+            if (swipeIgnored || !lightbox.classList.contains('active')) return;
+            if (e.touches.length !== 1) {
+                swipeIgnored = true;
+                lightboxImg.style.transition = 'transform 0.2s ease';
+                lightboxImg.style.transform = '';
+                return;
+            }
+
+            swipeLastX = e.touches[0].clientX;
+            swipeLastY = e.touches[0].clientY;
+            const dx = swipeLastX - swipeStartX;
+            const dy = swipeLastY - swipeStartY;
+
+            if (!swipeLocked) {
+                if (Math.abs(dx) < 8 && Math.abs(dy) < 8) return;
+                swipeLocked = Math.abs(dx) >= Math.abs(dy) ? 'h' : 'v';
+            }
+
+            if (e.cancelable) e.preventDefault();
+
+            if (swipeLocked === 'h') {
+                const atStart = currentLightboxIndex === 0 && dx > 0;
+                const atEnd   = currentLightboxIndex === currentGalleryFiles.length - 1 && dx < 0;
+                const factor  = (atStart || atEnd) ? 0.22 : 0.65;
+                lightboxImg.style.transform = `translate3d(${dx * factor}px, 0, 0)`;
+            } else if (swipeLocked === 'v' && dy > 0) {
+                lightboxImg.style.transform = `translate3d(0, ${dy * 0.6}px, 0)`;
+            }
+        }, { passive: false });
+
+        lightbox.addEventListener('touchend', () => {
+            if (swipeIgnored || !lightbox.classList.contains('active')) return;
+            const dx = swipeLastX - swipeStartX;
+            const dy = swipeLastY - swipeStartY;
+
+            lightboxImg.style.transition = 'transform 0.2s ease';
+            lightboxImg.style.transform = '';
+
+            if (swipeLocked === 'h' && Math.abs(dx) > 45) {
+                justSwiped = true;
+                setTimeout(() => { justSwiped = false; }, 80);
+                if (dx < 0 && currentLightboxIndex < currentGalleryFiles.length - 1) {
+                    currentLightboxIndex++;
+                    updateLightboxContent();
+                } else if (dx > 0 && currentLightboxIndex > 0) {
+                    currentLightboxIndex--;
+                    updateLightboxContent();
+                }
+            } else if (swipeLocked === 'v' && dy > 95) {
+                justSwiped = true;
+                setTimeout(() => { justSwiped = false; }, 80);
+                closeLightbox();
+            }
+
+            swipeLocked = null;
+        }, { passive: true });
+
+        lightbox.addEventListener('touchcancel', () => {
+            lightboxImg.style.transition = 'transform 0.2s ease';
+            lightboxImg.style.transform = '';
+            swipeLocked = null;
+            swipeIgnored = false;
+        }, { passive: true });
 
         document.addEventListener('keydown', (e) => {
             if (!lightbox.classList.contains('active')) return;
