@@ -760,14 +760,14 @@
             }
             if (lightboxLoader) lightboxLoader.classList.remove('visible');
             lightboxImg.classList.remove('is-loading');
-            lightboxImg.style.transition = '';
-            lightboxImg.style.transform = '';
+            resetZoomState(false);
             lightbox.classList.remove('active');
             document.body.style.overflow = '';
         }
 
         function updateLightboxContent() {
             if (!activeGallery || !currentGalleryFiles[currentLightboxIndex]) return;
+            resetZoomState(false);
             const seq = ++lightboxLoadSeq;
             if (hiResTimer) {
                 clearTimeout(hiResTimer);
@@ -893,7 +893,26 @@
             if (e.target === lightbox) closeLightbox();
         });
 
-        // Mobile Touch Swipe Support (left/right to navigate, down to close)
+        // Mobile Touch Gestures: Pinch-to-Zoom (1x–4x), Pan while zoomed, Double-tap zoom,
+        // Horizontal swipe (next/prev) & Vertical swipe down (close) when at 1x.
+        let zoomScale = 1;
+        let panX = 0;
+        let panY = 0;
+        let pinchActive = false;
+        let pinchStartDist = 0;
+        let pinchStartScale = 1;
+        let pinchStartMidX = 0;
+        let pinchStartMidY = 0;
+        let pinchStartPanX = 0;
+        let pinchStartPanY = 0;
+        let panStartX = 0;
+        let panStartY = 0;
+        let panOriginX = 0;
+        let panOriginY = 0;
+        let lastTapTime = 0;
+        let lastTapX = 0;
+        let lastTapY = 0;
+
         let swipeStartX = 0;
         let swipeStartY = 0;
         let swipeLastX = 0;
@@ -902,36 +921,130 @@
         let swipeLocked = null; // 'h' | 'v' | null
         let swipeIgnored = false;
 
+        function getTouchDistance(t1, t2) {
+            return Math.hypot(t2.clientX - t1.clientX, t2.clientY - t1.clientY);
+        }
+
+        function clampPan(tx, ty, scale) {
+            if (scale <= 1) return { x: 0, y: 0 };
+            const baseW = lightboxImg.offsetWidth || window.innerWidth;
+            const baseH = lightboxImg.offsetHeight || window.innerHeight;
+            const maxX = Math.max(0, (baseW * scale - window.innerWidth) / 2);
+            const maxY = Math.max(0, (baseH * scale - window.innerHeight) / 2);
+            return {
+                x: Math.max(-maxX, Math.min(maxX, tx)),
+                y: Math.max(-maxY, Math.min(maxY, ty))
+            };
+        }
+
+        function applyTransform(animate = false) {
+            lightboxImg.style.transition = animate ? 'transform 0.22s cubic-bezier(0.22, 1, 0.36, 1)' : 'none';
+            lightboxImg.style.transform = `translate3d(${panX}px, ${panY}px, 0) scale(${zoomScale})`;
+        }
+
+        function resetZoomState(animate = false) {
+            zoomScale = 1;
+            panX = 0;
+            panY = 0;
+            pinchActive = false;
+            swipeLocked = null;
+            if (animate) {
+                applyTransform(true);
+            } else {
+                lightboxImg.style.transition = '';
+                lightboxImg.style.transform = '';
+            }
+        }
+
         lightbox.addEventListener('touchstart', (e) => {
             if (!lightbox.classList.contains('active')) return;
-            if (e.touches.length !== 1 || e.target.closest('.lightbox-actions, .lightbox-close, .lightbox-nav, button, a')) {
+            if (e.target.closest('.lightbox-actions, .lightbox-close, .lightbox-nav, button, a')) {
                 swipeIgnored = true;
                 return;
             }
             swipeIgnored = false;
-            swipeLocked = null;
-            swipeStartX = e.touches[0].clientX;
-            swipeStartY = e.touches[0].clientY;
-            swipeLastX = swipeStartX;
-            swipeLastY = swipeStartY;
-            swipeStartTime = Date.now();
-            lightboxImg.style.transition = 'none';
+
+            if (e.touches.length === 2) {
+                pinchActive = true;
+                swipeLocked = null;
+                const t1 = e.touches[0];
+                const t2 = e.touches[1];
+                pinchStartDist = Math.max(10, getTouchDistance(t1, t2));
+                pinchStartScale = zoomScale;
+                pinchStartMidX = (t1.clientX + t2.clientX) / 2;
+                pinchStartMidY = (t1.clientY + t2.clientY) / 2;
+                pinchStartPanX = panX;
+                pinchStartPanY = panY;
+                lightboxImg.style.transition = 'none';
+                return;
+            }
+
+            if (e.touches.length === 1) {
+                const t = e.touches[0];
+                pinchActive = false;
+                swipeLocked = null;
+                swipeStartX = t.clientX;
+                swipeStartY = t.clientY;
+                swipeLastX = t.clientX;
+                swipeLastY = t.clientY;
+                swipeStartTime = Date.now();
+                panStartX = t.clientX;
+                panStartY = t.clientY;
+                panOriginX = panX;
+                panOriginY = panY;
+                lightboxImg.style.transition = 'none';
+            }
         }, { passive: true });
 
         lightbox.addEventListener('touchmove', (e) => {
             if (swipeIgnored || !lightbox.classList.contains('active')) return;
-            if (e.touches.length !== 1) {
-                swipeIgnored = true;
-                lightboxImg.style.transition = 'transform 0.2s ease';
-                lightboxImg.style.transform = '';
+
+            // Two-finger pinch zoom
+            if (e.touches.length === 2) {
+                if (e.cancelable) e.preventDefault();
+                if (!pinchActive) {
+                    pinchActive = true;
+                    pinchStartDist = Math.max(10, getTouchDistance(e.touches[0], e.touches[1]));
+                    pinchStartScale = zoomScale;
+                    pinchStartMidX = (e.touches[0].clientX + e.touches[1].clientX) / 2;
+                    pinchStartMidY = (e.touches[0].clientY + e.touches[1].clientY) / 2;
+                    pinchStartPanX = panX;
+                    pinchStartPanY = panY;
+                }
+                const dist = getTouchDistance(e.touches[0], e.touches[1]);
+                const nextScale = Math.max(1, Math.min(4, pinchStartScale * (dist / pinchStartDist)));
+                const midX = (e.touches[0].clientX + e.touches[1].clientX) / 2;
+                const midY = (e.touches[0].clientY + e.touches[1].clientY) / 2;
+                const ratio = nextScale / pinchStartScale;
+                const rawPanX = pinchStartPanX * ratio + (midX - pinchStartMidX);
+                const rawPanY = pinchStartPanY * ratio + (midY - pinchStartMidY);
+                const clamped = clampPan(rawPanX, rawPanY, nextScale);
+                zoomScale = nextScale;
+                panX = clamped.x;
+                panY = clamped.y;
+                applyTransform(false);
                 return;
             }
 
-            swipeLastX = e.touches[0].clientX;
-            swipeLastY = e.touches[0].clientY;
+            if (e.touches.length !== 1 || pinchActive) return;
+
+            const t = e.touches[0];
+            swipeLastX = t.clientX;
+            swipeLastY = t.clientY;
             const dx = swipeLastX - swipeStartX;
             const dy = swipeLastY - swipeStartY;
 
+            // When zoomed in, single-finger drag pans the image
+            if (zoomScale > 1.02) {
+                if (e.cancelable) e.preventDefault();
+                const clamped = clampPan(panOriginX + (t.clientX - panStartX), panOriginY + (t.clientY - panStartY), zoomScale);
+                panX = clamped.x;
+                panY = clamped.y;
+                applyTransform(false);
+                return;
+            }
+
+            // Otherwise (1x), horizontal swipe navigates or vertical swipe down closes
             if (!swipeLocked) {
                 if (Math.abs(dx) < 8 && Math.abs(dy) < 8) return;
                 swipeLocked = Math.abs(dx) >= Math.abs(dy) ? 'h' : 'v';
@@ -943,18 +1056,78 @@
                 const atStart = currentLightboxIndex === 0 && dx > 0;
                 const atEnd   = currentLightboxIndex === currentGalleryFiles.length - 1 && dx < 0;
                 const factor  = (atStart || atEnd) ? 0.22 : 0.72;
-                lightboxImg.style.transform = `translate3d(${dx * factor}px, 0, 0)`;
+                lightboxImg.style.transform = `translate3d(${dx * factor}px, 0, 0) scale(1)`;
             } else if (swipeLocked === 'v' && dy > 0) {
-                lightboxImg.style.transform = `translate3d(0, ${dy * 0.6}px, 0)`;
+                lightboxImg.style.transform = `translate3d(0, ${dy * 0.6}px, 0) scale(1)`;
             }
         }, { passive: false });
 
-        lightbox.addEventListener('touchend', () => {
+        lightbox.addEventListener('touchend', (e) => {
             if (swipeIgnored || !lightbox.classList.contains('active')) return;
+
+            // Transitioning from 2 fingers down to 1 finger: re-anchor pan origin so it doesn't jump
+            if (pinchActive && e.touches.length === 1) {
+                pinchActive = false;
+                panStartX = e.touches[0].clientX;
+                panStartY = e.touches[0].clientY;
+                panOriginX = panX;
+                panOriginY = panY;
+                return;
+            }
+
+            if (pinchActive && e.touches.length === 0) {
+                pinchActive = false;
+                justSwiped = true;
+                setTimeout(() => { justSwiped = false; }, 120);
+                if (zoomScale <= 1.06) {
+                    resetZoomState(true);
+                } else {
+                    const clamped = clampPan(panX, panY, zoomScale);
+                    panX = clamped.x;
+                    panY = clamped.y;
+                    applyTransform(true);
+                }
+                return;
+            }
+
             const dx = swipeLastX - swipeStartX;
             const dy = swipeLastY - swipeStartY;
             const dt = Math.max(1, Date.now() - swipeStartTime);
             const velocityX = Math.abs(dx) / dt; // px/ms
+
+            // Double-tap on photo toggles 1x <-> 2.5x zoom around the tapped point
+            if (!swipeLocked && Math.abs(dx) < 10 && Math.abs(dy) < 10 && e.target === lightboxImg) {
+                const now = Date.now();
+                if (now - lastTapTime < 280 && Math.hypot(swipeLastX - lastTapX, swipeLastY - lastTapY) < 40) {
+                    justSwiped = true;
+                    setTimeout(() => { justSwiped = false; }, 120);
+                    if (zoomScale > 1.1) {
+                        resetZoomState(true);
+                    } else {
+                        const targetScale = 2.5;
+                        const cx = window.innerWidth / 2;
+                        const cy = window.innerHeight / 2;
+                        const clamped = clampPan((cx - swipeLastX) * (targetScale - 1), (cy - swipeLastY) * (targetScale - 1), targetScale);
+                        zoomScale = targetScale;
+                        panX = clamped.x;
+                        panY = clamped.y;
+                        applyTransform(true);
+                    }
+                    lastTapTime = 0;
+                    return;
+                }
+                lastTapTime = now;
+                lastTapX = swipeLastX;
+                lastTapY = swipeLastY;
+                return;
+            }
+
+            // If zoomed in, end of pan — don't trigger swipe navigation or close
+            if (zoomScale > 1.02) {
+                justSwiped = true;
+                setTimeout(() => { justSwiped = false; }, 100);
+                return;
+            }
 
             lightboxImg.style.transition = 'transform 0.2s ease';
             lightboxImg.style.transform = '';
@@ -982,8 +1155,12 @@
         }, { passive: true });
 
         lightbox.addEventListener('touchcancel', () => {
-            lightboxImg.style.transition = 'transform 0.2s ease';
-            lightboxImg.style.transform = '';
+            if (zoomScale <= 1.06) {
+                resetZoomState(true);
+            } else {
+                applyTransform(true);
+            }
+            pinchActive = false;
             swipeLocked = null;
             swipeIgnored = false;
         }, { passive: true });
