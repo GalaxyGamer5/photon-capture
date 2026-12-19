@@ -65,16 +65,25 @@ if ($thumbnail_mode && function_exists('imagecreatefromjpeg')) {
     elseif ($mime === 'image/png')  $src = @imagecreatefrompng($image_path);
     elseif ($mime === 'image/webp') $src = @imagecreatefromwebp($image_path);
 
-    @ini_set('memory_limit', $oldMemoryLimit);
-
     if ($src) {
         $origW = imagesx($src);
         $origH = imagesy($src);
-        $thumbW = 400;
-        $thumbH = (int)round($origH * $thumbW / $origW);
+        $longest = max($origW, $origH);
+        $maxThumb = 400;
+        if ($longest > $maxThumb) {
+            $scale = $maxThumb / $longest;
+            $thumbW = max(1, (int)round($origW * $scale));
+            $thumbH = max(1, (int)round($origH * $scale));
+        } else {
+            $thumbW = $origW;
+            $thumbH = $origH;
+        }
 
         $thumb = imagecreatetruecolor($thumbW, $thumbH);
         imagecopyresampled($thumb, $src, 0, 0, 0, 0, $thumbW, $thumbH, $origW, $origH);
+        if (PHP_VERSION_ID < 80500) {
+            imagedestroy($src);
+        }
 
         // Cache to disk (create dir if needed)
         if (!is_dir($thumbsDir)) {
@@ -88,8 +97,13 @@ if ($thumbnail_mode && function_exists('imagecreatefromjpeg')) {
         header('Content-Type: image/jpeg');
         header('X-Image-Delivered-By: admin-api-thumb-fresh');
         imagejpeg($thumb, null, 70);
+        if (PHP_VERSION_ID < 80500) {
+            imagedestroy($thumb);
+        }
+        @ini_set('memory_limit', $oldMemoryLimit);
         exit;
     }
+    @ini_set('memory_limit', $oldMemoryLimit);
     // If GD failed for any reason, fall through to serve original
 }
 // ── End thumbnail handling ──────────────────────────────────────────────────

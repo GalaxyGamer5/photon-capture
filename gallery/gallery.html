@@ -670,7 +670,7 @@
                     const num = imagesArray[i];
                     downloadBtn.textContent = `Lade Bild ${i + 1}/${imagesArray.length}...`;
                     const filename = `${num}.jpg`;
-                    const url = `api/get-image.php?f=${encodeURIComponent(activeGallery.folder)}&i=${encodeURIComponent(filename)}`;
+                    const url = `api/get-image.php?f=${encodeURIComponent(activeGallery.folder)}&i=${encodeURIComponent(filename)}&download=1`;
                     
                     const res = await fetch(url);
                     if (res.ok) {
@@ -783,7 +783,7 @@
                 lightboxCounter.textContent = `${currentLightboxIndex + 1} / ${currentGalleryFiles.length}`;
             }
 
-            lightboxDownload.href = fullUrl;
+            lightboxDownload.href = `${fullUrl}&download=1`;
             lightboxDownload.setAttribute('download', filename);
 
             // Instant switch: if hi-res is already cached, show it immediately;

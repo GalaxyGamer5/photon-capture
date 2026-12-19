@@ -14,6 +14,7 @@ $user = $_SESSION['user'];
 $requested_folder = isset($_GET['f']) ? (string)$_GET['f'] : '';
 $requested_image = isset($_GET['i']) ? (string)$_GET['i'] : '';
 $thumbnail_mode = isset($_GET['thumb']) && $_GET['thumb'] === '1';
+$download_mode  = isset($_GET['download']) && $_GET['download'] === '1';
 
 // Verify access: user's primary folder or one of their galleries
 $allowed = ($requested_folder === ($user['folder'] ?? ''));
@@ -65,20 +66,35 @@ if ($galleryProtection !== null) {
     $isProtected = isset($user['isProtected']) ? (bool)$user['isProtected'] : false;
 }
 
-// --- Fast Path Cached Thumbnail ---
-if ($thumbnail_mode) {
-    $thumbsDir = dirname($image_path) . '/_thumbs';
-    $cachePrefix = $isProtected ? 'prot_v4_' : 'clean_';
-    $thumbPath = $thumbsDir . '/' . $cachePrefix . $requested_image;
+// --- Direct Download Path (unlocked galleries only: zero GD RAM, untouched original) ---
+if ($download_mode && !$isProtected) {
+    $info = @getimagesize($image_path);
+    $mime = $info['mime'] ?? 'application/octet-stream';
+    header('Content-Type: ' . $mime);
+    header('Content-Disposition: attachment; filename="' . str_replace('"', '', $requested_image) . '"');
+    header('Content-Length: ' . filesize($image_path));
+    header('Cache-Control: private, max-age=3600');
+    header('X-Image-Delivered-By: gallery-api-original');
+    readfile($image_path);
+    exit;
+}
 
-    if (file_exists($thumbPath) && filemtime($thumbPath) >= filemtime($image_path)) {
-        header('Cache-Control: public, max-age=604800'); // 7 days for thumb
-        header('Content-Type: image/jpeg');
-        header('Content-Length: ' . filesize($thumbPath));
-        header('X-Image-Delivered-By: gallery-api-thumb-cached');
-        readfile($thumbPath);
-        exit;
-    }
+// --- Fast Path Cached Thumbnail / Preview ---
+$thumbsDir = dirname($image_path) . '/_thumbs';
+if ($thumbnail_mode) {
+    $cachePrefix = $isProtected ? 'prot_v4_' : 'clean_';
+} else {
+    $cachePrefix = $isProtected ? 'prot_full_v4_' : 'preview_2048_';
+}
+$cachePath = $thumbsDir . '/' . $cachePrefix . $requested_image;
+
+if (file_exists($cachePath) && filemtime($cachePath) >= filemtime($image_path)) {
+    header('Cache-Control: public, max-age=' . ($thumbnail_mode ? '604800' : '86400'));
+    header('Content-Type: image/jpeg');
+    header('Content-Length: ' . filesize($cachePath));
+    header('X-Image-Delivered-By: ' . ($thumbnail_mode ? 'gallery-api-thumb-cached' : 'gallery-api-preview-cached'));
+    readfile($cachePath);
+    exit;
 }
 // ---
 
@@ -93,7 +109,11 @@ if (!function_exists('imagecreatefromjpeg')) {
     exit;
 }
 
-// Support only common formats for watermark
+// Raise memory limit so high-MP camera files (24MP–100MP) don't crash GD with HTTP 500
+$oldMemoryLimit = ini_get('memory_limit');
+@ini_set('memory_limit', '1024M');
+
+// Support only common formats for watermark / resize
 $image = null;
 if ($mime === 'image/jpeg') {
     $image = @imagecreatefromjpeg($image_path);
@@ -104,42 +124,48 @@ if ($mime === 'image/jpeg') {
 }
 
 if (!$image) {
+    @ini_set('memory_limit', $oldMemoryLimit);
     // Failed to create image resource, serving original
     header('Content-Type: ' . $mime);
+    header('Content-Length: ' . filesize($image_path));
     readfile($image_path);
     exit;
 }
 
-// --- Resizing Logic ---
-if ($thumbnail_mode) {
-    $origW = imagesx($image);
-    $origH = imagesy($image);
-    $thumbW = 600; // Resize to 600px width for thumbnails
-    
-    if ($origW > $thumbW) {
-        $thumbH = (int)round($origH * $thumbW / $origW);
-        $thumb = imagecreatetruecolor($thumbW, $thumbH);
-        imagecopyresampled($thumb, $image, 0, 0, 0, 0, $thumbW, $thumbH, $origW, $origH);
-        
-        imagedestroy($image);
-        $image = $thumb;
+// Helper: cap image on its longest side so both landscape and tall portraits are bounded
+if (!function_exists('photon_fit_longest_side')) {
+    function photon_fit_longest_side($src, int $maxDim) {
+        $w = imagesx($src);
+        $h = imagesy($src);
+        $longest = max($w, $h);
+        if ($longest <= $maxDim) return $src;
+
+        $scale = $maxDim / $longest;
+        $newW = max(1, (int)round($w * $scale));
+        $newH = max(1, (int)round($h * $scale));
+        $dst = imagecreatetruecolor($newW, $newH);
+        imagecopyresampled($dst, $src, 0, 0, 0, 0, $newW, $newH, $w, $h);
+        if (PHP_VERSION_ID < 80500) {
+            imagedestroy($src);
+        }
+        return $dst;
     }
+}
+
+// --- Resizing Logic (longest side cap) ---
+if ($thumbnail_mode) {
+    $image = photon_fit_longest_side($image, 600);
+} elseif ($isProtected) {
+    // Cap protected full-view preview to 1400px longest side
+    $image = photon_fit_longest_side($image, 1400);
+} else {
+    // Cap unlocked lightbox preview to 2048px longest side (full original served via ?download=1)
+    $image = photon_fit_longest_side($image, 2048);
 }
 // --- End Resizing Logic ---
 
 if ($isProtected) {
-    // 1. Cap protected full-view image to 1400px width so raw 24MP/40MP file is never served to locked clients
-    $currW = imagesx($image);
-    $currH = imagesy($image);
-    if (!$thumbnail_mode && $currW > 1400) {
-        $maxW = 1400;
-        $maxH = (int)round($currH * $maxW / $currW);
-        $scaled = imagecreatetruecolor($maxW, $maxH);
-        imagecopyresampled($scaled, $image, 0, 0, 0, 0, $maxW, $maxH, $currW, $currH);
-        $image = $scaled;
-    }
-
-    // 2. Beautiful soft-focus blur (Downscale & Upscale with Bilinear Interpolation + Gaussian)
+    // Beautiful soft-focus blur (Downscale & Upscale with Bilinear Interpolation + Gaussian)
     // Removes micro-textures (hair strands, skin pores, fabric weave) so AI inpainting/watermark-removal
     // cannot reconstruct a printable file, while faces, smiles, lighting, and composition remain clear and inviting.
     $w = imagesx($image);
@@ -150,6 +176,9 @@ if ($isProtected) {
     $small = imagecreatetruecolor($smallW, $smallH);
     imagecopyresampled($small, $image, 0, 0, 0, 0, $smallW, $smallH, $w, $h);
     imagecopyresampled($image, $small, 0, 0, 0, 0, $w, $h, $smallW, $smallH);
+    if (PHP_VERSION_ID < 80500) {
+        imagedestroy($small);
+    }
 
     if (function_exists('imagefilter')) {
         imagefilter($image, IMG_FILTER_GAUSSIAN_BLUR);
@@ -247,30 +276,30 @@ if ($isProtected) {
     }
 }
 
-// Save thumbnail if in thumb mode
-if ($thumbnail_mode && isset($thumbsDir)) {
+// Save processed thumbnail/preview to cache
+$outQuality = $thumbnail_mode ? 80 : ($isProtected ? 75 : 88);
+if (isset($thumbsDir)) {
     if (!is_dir($thumbsDir)) {
         @mkdir($thumbsDir, 0755, true);
     }
     if (is_dir($thumbsDir) && is_writable($thumbsDir)) {
-        imagejpeg($image, $thumbPath, 80);
+        @imagejpeg($image, $cachePath, $outQuality);
     }
 }
 
 // Serve the image
-header('Content-Type: image/jpeg'); 
+header('Content-Type: image/jpeg');
 if ($thumbnail_mode) {
     header('Cache-Control: public, max-age=604800'); // 7 days for thumb
     header('X-Image-Delivered-By: gallery-api-thumb-fresh');
 } else {
-    header('Cache-Control: public, max-age=3600'); 
+    header('Cache-Control: public, max-age=86400'); // 1 day for preview
+    header('X-Image-Delivered-By: gallery-api-preview-fresh');
 }
 
-if ($isProtected) {
-    imagejpeg($image, null, 75); 
-} else {
-    imagejpeg($image, null, 90); 
+imagejpeg($image, null, $outQuality);
+if (PHP_VERSION_ID < 80500) {
+    imagedestroy($image);
 }
-
-// imagedestroy($image); (Deprecated in PHP 8.5+)
+@ini_set('memory_limit', $oldMemoryLimit);
 ?>

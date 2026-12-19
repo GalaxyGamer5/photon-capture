@@ -52,7 +52,7 @@ foreach ($input['paths'] as $relPath) {
             // Also remove cached thumbnails for this file (admin + client proof/clean caches)
             $baseName = basename($fullPath);
             $thumbsDir = dirname($fullPath) . DIRECTORY_SEPARATOR . '_thumbs' . DIRECTORY_SEPARATOR;
-            foreach ([$baseName, 'prot_v4_' . $baseName, 'clean_' . $baseName] as $tName) {
+            foreach ([$baseName, 'prot_v4_' . $baseName, 'clean_' . $baseName, 'prot_full_v4_' . $baseName, 'preview_2048_' . $baseName] as $tName) {
                 if (is_file($thumbsDir . $tName)) {
                     @unlink($thumbsDir . $tName);
                 }
@@ -132,7 +132,7 @@ if (!empty($affectedGalleryFolders)) {
                     if ($oldPath !== $newPath && strtolower($file) !== $expectedName) {
                         rename($oldPath, $newPath);
                         $thumbsDir = $folder . DIRECTORY_SEPARATOR . '_thumbs';
-                        foreach (['', 'prot_v4_', 'clean_'] as $prefix) {
+                        foreach (['', 'prot_v4_', 'clean_', 'prot_full_v4_', 'preview_2048_'] as $prefix) {
                             $oldThumb = $thumbsDir . DIRECTORY_SEPARATOR . $prefix . $file;
                             $newThumb = $thumbsDir . DIRECTORY_SEPARATOR . $prefix . $expectedName;
                             if (is_file($oldThumb)) {
