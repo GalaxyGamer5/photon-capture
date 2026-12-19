@@ -1,4 +1,4 @@
-const CACHE_NAME = 'photon-gallery-v1';
+const CACHE_NAME = 'photon-gallery-v2';
 const ASSETS_TO_CACHE = [
   './',
   './index.html',
@@ -10,18 +10,16 @@ const ASSETS_TO_CACHE = [
   '../assets/favicon.svg'
 ];
 
-// Install Event - Cache App Shell
+// Install Event - Pre-cache App Shell
 self.addEventListener('install', (event) => {
   event.waitUntil(
     caches.open(CACHE_NAME)
-      .then((cache) => {
-        return cache.addAll(ASSETS_TO_CACHE);
-      })
+      .then((cache) => cache.addAll(ASSETS_TO_CACHE))
       .then(() => self.skipWaiting())
   );
 });
 
-// Activate Event - Clean up old caches
+// Activate Event - Clean up old caches immediately
 self.addEventListener('activate', (event) => {
   event.waitUntil(
     caches.keys().then((cacheNames) => {
@@ -36,44 +34,31 @@ self.addEventListener('activate', (event) => {
   );
 });
 
-// Fetch Event - Network First for API, Cache First for Static Assets
+// Fetch Event - Network First for HTML/CSS/JS so updates arrive immediately,
+// skipping API calls, data files, and gallery images.
 self.addEventListener('fetch', (event) => {
+  if (event.request.method !== 'GET') return;
+
   const requestUrl = new URL(event.request.url);
 
-  // Skip caching for API calls, data files, and images
   if (
-    requestUrl.pathname.includes('/api/') || 
+    requestUrl.origin !== self.location.origin ||
+    requestUrl.pathname.includes('/api/') ||
     requestUrl.pathname.includes('/data/') ||
-    requestUrl.pathname.includes('/assets/') && !requestUrl.pathname.endsWith('favicon.svg')
+    (requestUrl.pathname.includes('/assets/') && !requestUrl.pathname.endsWith('favicon.svg'))
   ) {
-    return; // Let the browser handle these normally (Network First)
+    return;
   }
 
-  // Cache First Strategy for Static Shell
   event.respondWith(
-    caches.match(event.request)
-      .then((cachedResponse) => {
-        // Return cached version if found
-        if (cachedResponse) {
-          return cachedResponse;
-        }
-        
-        // Otherwise fetch from network
-        return fetch(event.request).then((networkResponse) => {
-          // Don't cache if not a valid successful response or not a same-origin request
-          if (!networkResponse || networkResponse.status !== 200 || networkResponse.type !== 'basic') {
-            return networkResponse;
-          }
-
-          // Cache the new resource for future
+    fetch(event.request)
+      .then((networkResponse) => {
+        if (networkResponse && networkResponse.status === 200 && networkResponse.type === 'basic') {
           const responseToCache = networkResponse.clone();
-          caches.open(CACHE_NAME)
-            .then((cache) => {
-              cache.put(event.request, responseToCache);
-            });
-
-          return networkResponse;
-        });
+          caches.open(CACHE_NAME).then((cache) => cache.put(event.request, responseToCache));
+        }
+        return networkResponse;
       })
+      .catch(() => caches.match(event.request))
   );
 });
